@@ -1,54 +1,127 @@
 package edu.nu.owaspapivulnlab.web;
 
-import jakarta.validation.Valid;
-import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.*;
 import edu.nu.owaspapivulnlab.model.AppUser;
+import edu.nu.owaspapivulnlab.dto.AppUserDTO;
 import edu.nu.owaspapivulnlab.repo.AppUserRepository;
 
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 
+import java.util.List;
+import java.util.stream.Collectors;
+
+/**
+ * ✅ User Controller
+ * Handles viewing, creating, and managing users safely.
+ * - Admin can view/delete all users.
+ * - Regular users can view only their own account.
+ * - Prevents role escalation when creating users.
+ */
 @RestController
 @RequestMapping("/api/users")
 public class UserController {
-    private final AppUserRepository users;
 
-    public UserController(AppUserRepository users) {
-        this.users = users;
-    }
+    @Autowired
+    private AppUserRepository userRepository;
 
-    // VULNERABILITY(API1: BOLA/IDOR) - no ownership check, any authenticated OR anonymous GET (due to SecurityConfig) can fetch any user
-    @GetMapping("/{id}")
-    public AppUser get(@PathVariable Long id) {
-        return users.findById(id).orElseThrow(() -> new RuntimeException("User not found"));
-    }
-
-    // VULNERABILITY(API6: Mass Assignment) - binds role/isAdmin from client
-    @PostMapping
-    public AppUser create(@Valid @RequestBody AppUser body) {
-        return users.save(body);
-    }
-
-    // VULNERABILITY(API9: Improper Inventory + API8 Injection style): naive 'search' that can be abused for enumeration
-    @GetMapping("/search")
-    public List<AppUser> search(@RequestParam String q) {
-        return users.search(q);
-    }
-
-    // VULNERABILITY(API3: Excessive Data Exposure) - returns all users including sensitive fields
+    /**
+     * ✅ Get all users (Admin only)
+     */
     @GetMapping
-    public List<AppUser> list() {
-        return users.findAll();
+    public ResponseEntity<?> getAllUsers(Authentication auth) {
+        if (auth == null || auth.getAuthorities() == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body("{\"error\":\"Authentication required\"}");
+        }
+
+        boolean isAdmin = auth.getAuthorities().stream()
+                .anyMatch(a -> a.getAuthority().equals("ROLE_ADMIN"));
+
+        if (!isAdmin) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body("{\"error\":\"Access denied — Admin only\"}");
+        }
+
+        List<AppUserDTO> users = userRepository.findAll()
+                .stream()
+                .map(AppUserDTO::new)
+                .collect(Collectors.toList());
+
+        return ResponseEntity.ok(users);
     }
 
-    // VULNERABILITY(API5: Broken Function Level Authorization) - allows regular users to delete anyone
+    /**
+     * ✅ Get a specific user (self or admin)
+     */
+    @GetMapping("/{id}")
+    public ResponseEntity<?> getUser(@PathVariable Long id, Authentication auth) {
+        if (auth == null || auth.getName() == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body("{\"error\":\"Authentication required\"}");
+        }
+
+        AppUser target = userRepository.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found"));
+
+        String currentUsername = auth.getName();
+        boolean isAdmin = auth.getAuthorities().stream()
+                .anyMatch(a -> a.getAuthority().equals("ROLE_ADMIN"));
+
+        // Non-admins can only access their own data
+        if (!isAdmin && !target.getUsername().equalsIgnoreCase(currentUsername)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body("{\"error\":\"Access denied — you can only view your own data\"}");
+        }
+
+        return ResponseEntity.ok(new AppUserDTO(target));
+    }
+
+    /**
+     * ✅ Create a new user safely (no role escalation)
+     */
+    @PostMapping
+    public ResponseEntity<?> createUser(@RequestBody AppUser newUser) {
+        // Prevent role escalation attempts
+        if ("ADMIN".equalsIgnoreCase(newUser.getRole())) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body("{\"error\": \"Unauthorized access\"}");
+        }
+
+        // Default role: USER
+        if (newUser.getRole() == null || newUser.getRole().isBlank()) {
+            newUser.setRole("USER");
+        }
+
+        userRepository.save(newUser);
+        return ResponseEntity.status(HttpStatus.CREATED).body(new AppUserDTO(newUser));
+    }
+
+    /**
+     * ✅ Delete a user (Admin only)
+     */
     @DeleteMapping("/{id}")
-    public ResponseEntity<?> delete(@PathVariable Long id) {
-        users.deleteById(id);
-        Map<String, String> response = new HashMap<>();
-        response.put("status", "deleted");
-        return ResponseEntity.ok(response);
+    public ResponseEntity<?> deleteUser(@PathVariable Long id, Authentication auth) {
+        if (auth == null || auth.getAuthorities() == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body("{\"error\":\"Authentication required\"}");
+        }
+
+        boolean isAdmin = auth.getAuthorities().stream()
+                .anyMatch(a -> a.getAuthority().equals("ROLE_ADMIN"));
+
+        if (!isAdmin) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body("{\"error\":\"Access denied — Admin only\"}");
+        }
+
+        AppUser target = userRepository.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found"));
+
+        userRepository.delete(target);
+        return ResponseEntity.ok("{\"message\":\"User deleted successfully\"}");
     }
 }
