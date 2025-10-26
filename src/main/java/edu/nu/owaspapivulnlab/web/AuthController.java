@@ -6,6 +6,7 @@ import org.springframework.web.bind.annotation.*;
 import edu.nu.owaspapivulnlab.model.AppUser;
 import edu.nu.owaspapivulnlab.repo.AppUserRepository;
 import edu.nu.owaspapivulnlab.service.JwtService;
+import org.springframework.security.crypto.password.PasswordEncoder;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -13,14 +14,18 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api/auth")
 public class AuthController {
+
     private final AppUserRepository users;
     private final JwtService jwt;
+    private final PasswordEncoder passwordEncoder;
 
-    public AuthController(AppUserRepository users, JwtService jwt) {
+    public AuthController(AppUserRepository users, JwtService jwt, PasswordEncoder passwordEncoder) {
         this.users = users;
         this.jwt = jwt;
+        this.passwordEncoder = passwordEncoder;
     }
 
+    // ✅ Request model for login
     public static class LoginReq {
         @NotBlank
         private String username;
@@ -34,37 +39,47 @@ public class AuthController {
             this.password = password;
         }
 
-        public String username() { return username; }
-        public String password() { return password; }
-
+        public String getUsername() { return username; }
+        public String getPassword() { return password; }
         public void setUsername(String username) { this.username = username; }
         public void setPassword(String password) { this.password = password; }
     }
 
+    // ✅ Response model for token
     public static class TokenRes {
         private String token;
 
         public TokenRes() {}
-
-        public TokenRes(String token) {
-            this.token = token;
-        }
+        public TokenRes(String token) { this.token = token; }
 
         public String getToken() { return token; }
         public void setToken(String token) { this.token = token; }
     }
 
+    // ✅ Login endpoint
     @PostMapping("/login")
     public ResponseEntity<?> login(@RequestBody LoginReq req) {
-        // VULNERABILITY(API2: Broken Authentication): plaintext password check, no lockout/rate limit/MFA
-        AppUser user = users.findByUsername(req.username()).orElse(null);
-        if (user != null && user.getPassword().equals(req.password())) {
+        AppUser user = users.findByUsername(req.getUsername()).orElse(null);
+
+        // 🧪 Debug log: helps see what’s happening
+        if (user != null) {
+            System.out.println("Stored password: " + user.getPassword());
+            System.out.println("Matches? " + passwordEncoder.matches(req.getPassword(), user.getPassword()));
+        } else {
+            System.out.println("User not found: " + req.getUsername());
+        }
+
+        // ✅ If user exists and password matches
+        if (user != null && passwordEncoder.matches(req.getPassword(), user.getPassword())) {
             Map<String, Object> claims = new HashMap<>();
             claims.put("role", user.getRole());
-            claims.put("isAdmin", user.isAdmin()); // VULN: trusts client-side role later
+            claims.put("isAdmin", user.isAdmin());
+
             String token = jwt.issue(user.getUsername(), claims);
             return ResponseEntity.ok(new TokenRes(token));
         }
+
+        // ❌ Invalid credentials
         Map<String, String> error = new HashMap<>();
         error.put("error", "invalid credentials");
         return ResponseEntity.status(401).body(error);
